@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Cell Evolution · nanoGames</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090b0f;
+      --cell: #38bdf8;
+      --food: #34d399;
+      --txt: #f1f5f9;
+      --muted: #8b96a8;
+      --line: rgba(255, 255, 255, 0.14);
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--txt);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      touch-action: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hud {
+      position: fixed;
+      top: max(14px, env(safe-area-inset-top));
+      left: max(16px, env(safe-area-inset-left));
+      right: max(16px, env(safe-area-inset-right));
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-size: 0.95rem;
+      font-weight: 700;
+      pointer-events: none;
+      z-index: 5;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+    }
+
+    .hud span { color: var(--muted); font-weight: 500; margin-right: 4px; }
+    .hud .combo { color: #34d399; }
+    .hud .timer { margin-left: auto; }
+
+    .overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: rgba(9, 11, 15, 0.78);
+      backdrop-filter: blur(6px);
+      z-index: 10;
+      padding: 20px;
+      text-align: center;
+    }
+
+    .overlay.hidden { display: none; }
+
+    h1 {
+      margin: 0;
+      font-size: 2rem;
+      letter-spacing: -0.03em;
+    }
+
+    p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+      max-width: 34ch;
+    }
+
+    .diffs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-top: 2px;
+    }
+
+    .diff-btn {
+      padding: 9px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--muted);
+      font-size: 0.88rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .diff-btn.active {
+      color: var(--bg);
+      background: #38bdf8;
+      border-color: #38bdf8;
+    }
+
+    .play-btn {
+      margin-top: 6px;
+      padding: 13px 28px;
+      border: 0;
+      border-radius: 999px;
+      background: var(--txt);
+      color: var(--bg);
+      font-size: 1rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .play-btn:active { transform: scale(0.97); }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div><span>Masa</span><strong id="score">0</strong></div>
+    <div><span>Récord</span><strong id="best">0</strong></div>
+    <div id="combo-wrap" class="combo" style="display:none">x<strong id="combo">1</strong></div>
+    <div class="timer"><span>Tiempo</span><strong id="timer">60s</strong></div>
+  </div>
+
+  <canvas id="c"></canvas>
+
+  <div id="overlay" class="overlay">
+    <h1 id="ov-title">Cell Evolution</h1>
+    <p id="ov-sub">Elige dificultad y absorbe cuadrados verdes</p>
+
+    <div class="diffs" role="group" aria-label="Dificultad">
+      <button class="diff-btn" type="button" data-diff="chill">Chill · 90s</button>
+      <button class="diff-btn active" type="button" data-diff="normal">Normal · 60s</button>
+      <button class="diff-btn" type="button" data-diff="turbo">Turbo · 35s</button>
+    </div>
+
+    <button id="play" class="play-btn" type="button">Jugar</button>
+  </div>
+
+  <script>
+    const DIFFS = {
+      chill:  { seconds: 90, baseSpeed: 330, minSpeed: 190, comboWindow: 2.6, magnet: 1.65 },
+      normal: { seconds: 60, baseSpeed: 365, minSpeed: 200, comboWindow: 2.1, magnet: 1.45 },
+      turbo:  { seconds: 35, baseSpeed: 430, minSpeed: 235, comboWindow: 1.55, magnet: 1.3 }
+    };
+
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const comboWrap = document.getElementById("combo-wrap");
+    const comboEl = document.getElementById("combo");
+    const timerEl = document.getElementById("timer");
+    const overlay = document.getElementById("overlay");
+    const ovTitle = document.getElementById("ov-title");
+    const ovSub = document.getElementById("ov-sub");
+    const playBtn = document.getElementById("play");
+    const diffBtns = [...document.querySelectorAll(".diff-btn")];
+
+    const WORLD_SIZE = 2200;
+    const TARGET_FOOD = 130;
+
+    let currentDiff = "normal";
+    let bests = loadBests();
+
+    function loadBests() {
+      try {
+        return JSON.parse(localStorage.getItem("nanogames:cell-evolution:bests") || "{}");
+      } catch {
+        return {};
+      }
+    }
+
+    function saveBests() {
+      localStorage.setItem("nanogames:cell-evolution:bests", JSON.stringify(bests));
+    }
+
+    function syncBestHud() {
+      bestEl.textContent = Number(bests[currentDiff] || 0);
+    }
+
+    function setDiff(diff) {
+      if (!DIFFS[diff]) return;
+      currentDiff = diff;
+      diffBtns.forEach((b) => b.classList.toggle("active", b.dataset.diff === diff));
+      syncBestHud();
+      if (!running) {
+        timerEl.textContent = `${DIFFS[diff].seconds}s`;
+        timerEl.style.color = "";
+      }
+    }
+
+    let viewW = window.innerWidth;
+    let viewH = window.innerHeight;
+
+    let player = null;
+    let foods = [];
+    let particles = [];
+    let pointer = { active: false, x: 0, y: 0 };
+    let keys = new Set();
+
+    let score = 0;
+    let combo = 1;
+    let comboTimer = 0;
+    let roundTime = DIFFS.normal.seconds;
+    let running = false;
+    let lastTime = 0;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      canvas.width = Math.floor(viewW * dpr);
+      canvas.height = Math.floor(viewH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw();
+    }
+
+    function spawnFood(count = 1) {
+      for (let i = 0; i < count; i++) {
+        const size = 12 + Math.random() * 10;
+        foods.push({
+          x: size + Math.random() * (WORLD_SIZE - size * 2),
+          y: size + Math.random() * (WORLD_SIZE - size * 2),
+          size,
+          rot: Math.random() * Math.PI * 2,
+          spin: (Math.random() - 0.5) * 1.4,
+          pulse: Math.random() * Math.PI * 2
+        });
+      }
+    }
+
+    function burst(x, y, color, count = 7) {
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const spd = 50 + Math.random() * 160;
+        particles.push({
+          x, y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd,
+          life: 0.35 + Math.random() * 0.25,
+          maxLife: 0.6,
+          size: 3 + Math.random() * 4,
+          color
+        });
+      }
+    }
+
+    function resetGame() {
+      const cfg = DIFFS[currentDiff];
+      player = {
+        x: WORLD_SIZE / 2,
+        y: WORLD_SIZE / 2,
+        vx: 0,
+        vy: 0,
+        radius: 22
+      };
+      foods = [];
+      particles = [];
+      spawnFood(TARGET_FOOD);
+
+      score = 0;
+      combo = 1;
+      comboTimer = 0;
+      roundTime = cfg.seconds;
+      running = true;
+
+      scoreEl.textContent = "0";
+      syncBestHud();
+      comboWrap.style.display = "none";
+      timerEl.textContent = `${cfg.seconds}s`;
+      timerEl.style.color = "";
+      overlay.classList.add("hidden");
+      lastTime = performance.now();
+      requestAnimationFrame(loop);
+    }
+
+    function finishGame() {
+      running = false;
+      const prevBest = Number(bests[currentDiff] || 0);
+      const isNewRecord = score > prevBest && score > 0;
+      if (score > prevBest) {
+        bests[currentDiff] = score;
+        saveBests();
+        syncBestHud();
+      }
+      ovTitle.textContent = `Masa: ${score}`;
+      ovSub.textContent = isNewRecord
+        ? `¡Nuevo récord en ${currentDiff}!`
+        : `Récord (${currentDiff}): ${Math.max(prevBest, score)}`;
+      playBtn.textContent = "Jugar de nuevo";
+      overlay.classList.remove("hidden");
+    }
+
+    function getInputVector() {
+      let ix = 0;
+      let iy = 0;
+
+      if (keys.has("arrowleft") || keys.has("a")) ix -= 1;
+      if (keys.has("arrowright") || keys.has("d")) ix += 1;
+      if (keys.has("arrowup") || keys.has("w")) iy -= 1;
+      if (keys.has("arrowdown") || keys.has("s")) iy += 1;
+
+      if (ix !== 0 || iy !== 0) {
+        const len = Math.hypot(ix, iy);
+        return { x: ix / len, y: iy / len };
+      }
+
+      if (pointer.active && player) {
+        const dx = pointer.x - viewW / 2;
+        const dy = pointer.y - viewH / 2;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 8) {
+          const factor = Math.min(1, dist / 110);
+          return { x: (dx / dist) * factor, y: (dy / dist) * factor };
+        }
+      }
+      return { x: 0, y: 0 };
+    }
+
+    function update(dt) {
+      const cfg = DIFFS[currentDiff];
+
+      roundTime -= dt;
+      const secs = Math.max(0, Math.ceil(roundTime));
+      timerEl.textContent = `${secs}s`;
+      timerEl.style.color = roundTime <= 10 ? "#f87171" : "";
+
+      if (roundTime <= 0) {
+        return finishGame();
+      }
+
+      if (comboTimer > 0) {
+        comboTimer -= dt;
+        if (comboTimer <= 0) {
+          combo = 1;
+          comboWrap.style.display = "none";
+        }
+      }
+
+      const inp = getInputVector();
+      const maxSpeed = Math.max(cfg.minSpeed, cfg.baseSpeed - (player.radius - 22) * 1.4);
+      const targetVx = inp.x * maxSpeed;
+      const targetVy = inp.y * maxSpeed;
+      const accel = 1 - Math.exp(-11 * dt);
+
+      player.vx += (targetVx - player.vx) * accel;
+      player.vy += (targetVy - player.vy) * accel;
+
+      player.x = Math.max(player.radius, Math.min(WORLD_SIZE - player.radius, player.x + player.vx * dt));
+      player.y = Math.max(player.radius, Math.min(WORLD_SIZE - player.radius, player.y + player.vy * dt));
+
+      for (let i = foods.length - 1; i >= 0; i--) {
+        const f = foods[i];
+        f.rot += f.spin * dt;
+        f.pulse += dt * 4;
+
+        const dx = f.x - player.x;
+        const dy = f.y - player.y;
+        const dist = Math.hypot(dx, dy);
+        const reach = player.radius + f.size * 0.55;
+
+        if (dist < reach * cfg.magnet && dist > 1) {
+          f.x -= (dx / dist) * 95 * dt;
+          f.y -= (dy / dist) * 95 * dt;
+        }
+
+        if (dist < reach) {
+          const gained = Math.round((10 + f.size) * combo);
+          score += gained;
+          scoreEl.textContent = score;
+
+          combo = Math.min(8, combo + 1);
+          comboTimer = cfg.comboWindow;
+          comboEl.textContent = combo;
+          comboWrap.style.display = "inline";
+
+          player.radius = Math.min(92, Math.sqrt(player.radius * player.radius + f.size * 14));
+          burst(f.x, f.y, "#34d399", 6);
+          foods.splice(i, 1);
+        }
+      }
+
+      if (foods.length < TARGET_FOOD) {
+        spawnFood(TARGET_FOOD - foods.length);
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= 0.94;
+        p.vy *= 0.94;
+        p.life -= dt;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+    }
+
+    function draw() {
+      ctx.fillStyle = "#090b0f";
+      ctx.fillRect(0, 0, viewW, viewH);
+      if (!player) return;
+
+      const camX = player.x - viewW / 2;
+      const camY = player.y - viewH / 2;
+
+      ctx.save();
+      ctx.translate(-camX, -camY);
+
+      const step = 70;
+      const startX = Math.max(0, Math.floor(camX / step) * step);
+      const endX = Math.min(WORLD_SIZE, camX + viewW + step);
+      const startY = Math.max(0, Math.floor(camY / step) * step);
+      const endY = Math.min(WORLD_SIZE, camY + viewH + step);
+
+      ctx.strokeStyle = "#121824";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = startX; x <= endX; x += step) {
+        ctx.moveTo(x, Math.max(0, camY));
+        ctx.lineTo(x, Math.min(WORLD_SIZE, camY + viewH));
+      }
+      for (let y = startY; y <= endY; y += step) {
+        ctx.moveTo(Math.max(0, camX), y);
+        ctx.lineTo(Math.min(WORLD_SIZE, camX + viewW), y);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = "#263248";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(0, 0, WORLD_SIZE, WORLD_SIZE);
+
+      for (const f of foods) {
+        if (f.x < camX - 40 || f.x > camX + viewW + 40 || f.y < camY - 40 || f.y > camY + viewH + 40) continue;
+        const s = f.size * (0.94 + Math.sin(f.pulse) * 0.06);
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.rotate(f.rot);
+        ctx.fillStyle = "#34d399";
+        ctx.beginPath();
+        ctx.roundRect(-s / 2, -s / 2, s, s, 3);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      }
+      ctx.globalAlpha = 1;
+
+      const grad = ctx.createRadialGradient(
+        player.x - player.radius * 0.28,
+        player.y - player.radius * 0.28,
+        player.radius * 0.1,
+        player.x,
+        player.y,
+        player.radius
+      );
+      grad.addColorStop(0, "#bae6fd");
+      grad.addColorStop(0.55, "#38bdf8");
+      grad.addColorStop(1, "#0284c7");
+
+      ctx.shadowColor = "rgba(56, 189, 248, 0.45)";
+      ctx.shadowBlur = 24;
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.restore();
+    }
+
+    function loop(now) {
+      if (!running) return;
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      update(dt);
+      draw();
+      if (running) requestAnimationFrame(loop);
+    }
+
+    diffBtns.forEach((btn) => btn.addEventListener("click", () => setDiff(btn.dataset.diff)));
+
+    window.addEventListener("pointerdown", (e) => {
+      pointer.active = true;
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!pointer.active) return;
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+    });
+    window.addEventListener("pointerup", () => { pointer.active = false; });
+    window.addEventListener("pointercancel", () => { pointer.active = false; });
+
+    window.addEventListener("keydown", (e) => {
+      const k = e.key.toLowerCase();
+      if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(k)) e.preventDefault();
+      keys.add(k);
+      if (k === "enter" && !running) resetGame();
+    });
+    window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+
+    playBtn.addEventListener("click", resetGame);
+    window.addEventListener("resize", resize);
+    syncBestHud();
+    resize();
+  </script>
+</body>
+</html>
