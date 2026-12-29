@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Brick Flow · nanoGames</title>
+  <style>
+    :root { color-scheme: dark; --bg: #090b0f; --txt: #f1f5f9; --muted: #8b96a8; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    html, body {
+      margin: 0; width: 100%; height: 100vh; height: 100dvh; overflow: hidden;
+      background: var(--bg); color: var(--txt); font-family: system-ui, sans-serif; touch-action: none;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    .hud {
+      position: fixed; top: max(12px, env(safe-area-inset-top));
+      left: max(14px, env(safe-area-inset-left)); right: max(14px, env(safe-area-inset-right));
+      display: flex; gap: 14px; padding: 7px 14px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,.12); background: rgba(17,21,29,.72);
+      backdrop-filter: blur(8px); font-size: .9rem; font-weight: 700; pointer-events: none; z-index: 5;
+    }
+    .hud span { color: var(--muted); font-weight: 500; margin-right: 4px; }
+    .hud .wave { margin-left: auto; color: #34d399; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div><span>Puntos</span><strong id="score">0</strong></div>
+    <div><span>Récord</span><strong id="best">0</strong></div>
+    <div class="wave"><span>Oleada</span><strong id="wave">1</strong></div>
+  </div>
+  <canvas id="c"></canvas>
+  <script>
+    (() => {
+      const COLORS = ["#38bdf8", "#34d399", "#a78bfa", "#fbbf24", "#fb7185"];
+      const KEY = "nanogames:breaker:best";
+      const canvas = document.getElementById("c");
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const scoreEl = document.getElementById("score");
+      const bestEl = document.getElementById("best");
+      const waveEl = document.getElementById("wave");
+
+      let w = 360, h = 640, score = 0, wave = 1, best = 0;
+      try { best = +localStorage.getItem(KEY) || 0; } catch {}
+      bestEl.textContent = best;
+
+      const paddle = { x: 180, y: 560, w: 116, h: 14 };
+      let ball = null, bricks = [], trail = [], particles = [], keys = new Set(), pointer = false, last = 0;
+
+      const rr = (x, y, bw, bh, r) => {
+        const rad = Math.max(0, Math.min(r, bw / 2, bh / 2));
+        ctx.beginPath();
+        if (ctx.roundRect) return ctx.roundRect(x, y, bw, bh, rad);
+        ctx.moveTo(x + rad, y);
+        ctx.arcTo(x + bw, y, x + bw, y + bh, rad);
+        ctx.arcTo(x + bw, y + bh, x, y + bh, rad);
+        ctx.arcTo(x, y + bh, x, y, rad);
+        ctx.arcTo(x, y, x + bw, y, rad);
+        ctx.closePath();
+      };
+
+      function buildWave(n) {
+        wave = n; waveEl.textContent = wave; bricks = [];
+        const rows = Math.min(7, 4 + Math.floor((n - 1) / 2));
+        const cols = Math.max(5, Math.min(10, Math.floor((w - 32) / 76)));
+        const gap = 8, pad = 16, top = 74;
+        const bw = (w - pad * 2 - gap * (cols - 1)) / cols;
+        const bh = Math.max(20, Math.min(28, h * 0.035));
+        for (let r = 0; r < rows; r++) {
+          const hp = n >= 3 && r === 0 ? 2 : 1;
+          for (let c = 0; c < cols; c++) {
+            bricks.push({ x: pad + c * (bw + gap), y: top + r * (bh + gap), w: bw, h: bh, hp, color: COLORS[r % COLORS.length] });
+          }
+        }
+      }
+
+      function spawnBall() {
+        const speed = Math.min(680, 420 + (wave - 1) * 28);
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * 0.55;
+        ball = { x: paddle.x, y: paddle.y - paddle.h / 2 - 12, r: 9, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, speed };
+        trail = [];
+      }
+
+      function resize() {
+        const rect = canvas.getBoundingClientRect();
+        w = Math.max(280, Math.round(rect.width || window.innerWidth || 360));
+        h = Math.max(360, Math.round(rect.height || window.innerHeight || 640));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        paddle.w = Math.max(84, Math.min(150, w * 0.24));
+        paddle.y = Math.max(130, Math.min(h - 36, h - 72));
+        paddle.x = Math.max(paddle.w / 2 + 8, Math.min(w - paddle.w / 2 - 8, paddle.x));
+        if (!bricks.length) buildWave(1);
+        if (!ball) spawnBall();
+        draw();
+      }
+
+      function addScore(pts) {
+        score += pts; scoreEl.textContent = score;
+        if (score > best) { best = score; bestEl.textContent = best; try { localStorage.setItem(KEY, best); } catch {} }
+      }
+
+      function burst(x, y, color) {
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * Math.PI * 2, s = 60 + Math.random() * 150;
+          particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: .4, color });
+        }
+      }
+
+      function update(dt) {
+        if (!pointer) {
+          const dir = (keys.has("arrowright") || keys.has("d") ? 1 : 0) - (keys.has("arrowleft") || keys.has("a") ? 1 : 0);
+          paddle.x += dir * 640 * dt;
+        }
+        paddle.x = Math.max(paddle.w / 2 + 8, Math.min(w - paddle.w / 2 - 8, paddle.x));
+        if (!ball) spawnBall();
+
+        trail.push({ x: ball.x, y: ball.y });
+        if (trail.length > 6) trail.shift();
+
+        ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+        if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); }
+        if (ball.x + ball.r > w) { ball.x = w - ball.r; ball.vx = -Math.abs(ball.vx); }
+        if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); }
+
+        const pL = paddle.x - paddle.w / 2, pR = paddle.x + paddle.w / 2, pT = paddle.y - paddle.h / 2, pB = paddle.y + paddle.h / 2;
+        if (ball.vy > 0 && ball.x + ball.r >= pL && ball.x - ball.r <= pR && ball.y + ball.r >= pT && ball.y - ball.r <= pB) {
+          const hit = Math.max(-0.85, Math.min(0.85, (ball.x - paddle.x) / (paddle.w / 2)));
+          const a = -Math.PI / 2 + hit * 1.05;
+          ball.speed = Math.min(720, ball.speed + 6);
+          ball.vx = Math.cos(a) * ball.speed; ball.vy = Math.sin(a) * ball.speed; ball.y = pT - ball.r - .5;
+        }
+
+        for (let i = bricks.length - 1; i >= 0; i--) {
+          const b = bricks[i];
+          const cx = Math.max(b.x, Math.min(ball.x, b.x + b.w)), cy = Math.max(b.y, Math.min(ball.y, b.y + b.h));
+          if ((ball.x - cx) ** 2 + (ball.y - cy) ** 2 <= ball.r ** 2) {
+            if (Math.abs(ball.x - cx) > Math.abs(ball.y - cy)) ball.vx = -ball.vx; else ball.vy = -ball.vy;
+            burst(cx, cy, b.color); addScore(10);
+            if (--b.hp <= 0) { bricks.splice(i, 1); addScore(15); }
+            break;
+          }
+        }
+
+        if (ball.y - ball.r > h + 12) spawnBall();
+        if (!bricks.length) { addScore(100); buildWave(wave + 1); }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i]; p.x += p.vx * dt; p.y += p.vy * dt;
+          if ((p.life -= dt) <= 0) particles.splice(i, 1);
+        }
+      }
+
+      function draw() {
+        ctx.fillStyle = "#090b0f";
+        ctx.fillRect(0, 0, w, h);
+
+        for (const b of bricks) {
+          ctx.globalAlpha = b.hp > 1 ? 1 : .88;
+          ctx.fillStyle = b.color; rr(b.x, b.y, b.w, b.h, 6); ctx.fill();
+          if (b.hp > 1) { ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 2; rr(b.x + 2, b.y + 2, b.w - 4, b.h - 4, 4); ctx.stroke(); }
+        }
+        ctx.globalAlpha = 1;
+
+        trail.forEach((t, i) => {
+          const r = (i + 1) / trail.length;
+          ctx.fillStyle = `rgba(56,189,248,${r * .22})`;
+          ctx.beginPath(); ctx.arc(t.x, t.y, 9 * r * .8, 0, Math.PI * 2); ctx.fill();
+        });
+
+        for (const p of particles) {
+          ctx.globalAlpha = Math.max(0, p.life / .4);
+          ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+        }
+        ctx.globalAlpha = 1;
+
+        ctx.fillStyle = "#38bdf8";
+        rr(paddle.x - paddle.w / 2, paddle.y - paddle.h / 2, paddle.w, paddle.h, paddle.h / 2); ctx.fill();
+
+        if (ball) { ctx.fillStyle = "#f1f5f9"; ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill(); }
+      }
+
+      function loop(now) {
+        const dt = Math.min((now - last) / 1000, .05); last = now;
+        update(dt); draw(); requestAnimationFrame(loop);
+      }
+
+      window.addEventListener("pointerdown", e => { pointer = true; paddle.x = e.clientX; });
+      window.addEventListener("pointermove", e => { if (pointer) paddle.x = e.clientX; });
+      window.addEventListener("pointerup", () => pointer = false);
+      window.addEventListener("pointercancel", () => pointer = false);
+      window.addEventListener("keydown", e => { const k = e.key.toLowerCase(); if (["arrowleft","arrowright"," "].includes(k)) e.preventDefault(); keys.add(k); });
+      window.addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+      window.addEventListener("resize", resize);
+      if (typeof ResizeObserver !== "undefined") new ResizeObserver(resize).observe(canvas.parentElement || document.body);
+
+      resize();
+      last = performance.now();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
